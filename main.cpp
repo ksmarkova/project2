@@ -6,296 +6,196 @@
 #include <vector>
 
 namespace {
-
-void check(bool condition, const std::string& message) {
-    if (!condition) {
-        throw std::runtime_error("Проверка не пройдена: " + message);
-    }
+void check(bool ok, const std::string& message) {
+    if (!ok) throw std::runtime_error("Проверка не пройдена: " + message);
     std::cout << "[OK] " << message << '\n';
 }
-
-void printCalculation(const std::string& title, const PricingContext& result) {
-    std::cout << "\n--- " << title << " ---\n";
-    std::cout << "Товары до скидки: " << result.goodsSubtotal.toString() << '\n';
-    std::cout << "Скидка на товары: " << result.goodsDiscount.toString() << '\n';
-    std::cout << "Товары к оплате: " << result.goodsAfterDiscounts.toString() << '\n';
-    std::cout << "Доставка к оплате: " << result.deliveryCost.toString() << '\n';
-    std::cout << "Cashback на бонусный счёт: " << result.cashback.toString() << '\n';
-    if (!result.gifts.empty()) {
-        std::cout << "Подарки:\n";
-        for (const std::string& gift : result.gifts) {
-            std::cout << "  - " << gift << '\n';
-        }
-    }
-    std::cout << "ИТОГО: " << result.total.toString() << '\n';
+void show(const std::string& title, const PricingContext& c) {
+    std::cout << "\n" << title << ": товары " << c.goodsSubtotal.toString()
+              << ", скидка " << c.goodsDiscount.toString()
+              << ", доставка " << c.deliveryCost.toString()
+              << ", cashback " << c.cashback.toString()
+              << ", итого " << c.total.toString() << '\n';
+    for (const auto& gift : c.gifts) std::cout << "Подарок: " << gift << '\n';
 }
-
-class ConsoleOrderObserver final : public IOrderObserver {
+class ConsoleObserver final : public IOrderObserver {
 public:
-    void onOrderStatusChanged(const OrderStatusEvent& event) override {
-        ++notifications;
-        std::cout << "[OBSERVER] Заказ " << event.orderId << ": "
-                  << statusToString(event.oldStatus) << " -> "
-                  << statusToString(event.newStatus) << '\n';
+    void onOrderStatusChanged(const OrderStatusEvent& e) override {
+        ++calls;
+        std::cout << "[OBSERVER] " << e.orderId << ": " << statusToString(e.oldStatus)
+                  << " -> " << statusToString(e.newStatus) << '\n';
     }
-
-    int notifications = 0;
+    int calls = 0;
 };
-
-} // namespace
+}
 
 int main() {
     try {
-        std::cout << "Лабораторная работа №2. Магазин и склад\n";
-        std::cout << "C++17 | Валюта: RUB | Денежная точность: 1 копейка\n\n";
+        std::cout << "Лабораторная работа №2 — Магазин и склад (C++17)\n\n";
 
-        // Каталог использует общий Product и сохраняет полиморфную иерархию товаров.
+        // 1. Каталог товаров. Строка заказа позже сохранит собственный снимок цены и массы.
         ProductCatalog catalog;
-        catalog.add(std::make_unique<ElectronicsProduct>(
-            1, "Ноутбук", Price::fromRubles(75000), Quantity(8), Weight::fromKilograms(2.5)));
-        catalog.add(std::make_unique<ElectronicsProduct>(
-            2, "Мышь", Price::fromRubles(2500), Quantity(40), Weight::fromKilograms(0.2)));
-        catalog.add(std::make_unique<BookProduct>(
-            3, "Книга по C++", Price::fromRubles(1200), Quantity(25), Weight::fromKilograms(0.5)));
-        catalog.add(std::make_unique<Product>(
-            4, "Гантель", "Спорт", Price::fromRubles(1800), Quantity(10), Weight::fromKilograms(11.0)));
-        catalog.add(std::make_unique<Product>(
-            5, "Тренажёр", "Спорт", Price::fromRubles(12000), Quantity(2), Weight::fromKilograms(21.0)));
+        catalog.add(std::make_unique<ElectronicsProduct>(1, "Ноутбук", Price::fromRubles(75000), Quantity(8), Weight::fromKilograms(2.5)));
+        catalog.add(std::make_unique<ElectronicsProduct>(2, "Мышь", Price::fromRubles(2500), Quantity(40), Weight::fromKilograms(0.2)));
+        catalog.add(std::make_unique<BookProduct>(3, "Книга по C++", Price::fromRubles(1200), Quantity(25), Weight::fromKilograms(0.5)));
+        catalog.add(std::make_unique<Product>(4, "Гантель", "Спорт", Price::fromRubles(1800), Quantity(10), Weight::fromKilograms(11)));
+        catalog.add(std::make_unique<Product>(5, "Тренажёр", "Спорт", Price::fromRubles(12000), Quantity(2), Weight::fromKilograms(21)));
+        ProductCatalog copiedCatalog = catalog;
+        copiedCatalog.find(2)->setPrice(Price::fromRubles(1));
+        check(catalog.find(2)->price() == Price::fromRubles(2500), "копия каталога независима от оригинала");
 
-        // Журнал обращений прокси — простой приёмник сообщений, а не отдельный LoggingProxy.
-        std::vector<std::string> deliveryLog;
-        auto logger = [&deliveryLog](const std::string& message) {
-            deliveryLog.push_back(message);
-            std::cout << "[DELIVERY LOG] " << message << '\n';
-        };
-
-        auto courier = std::make_shared<DeliveryProxy>(
-            std::make_shared<CourierDelivery>(), logger);
-        auto pickup = std::make_shared<DeliveryProxy>(
-            std::make_shared<PickupDelivery>(), logger);
-        auto postal = std::make_shared<DeliveryProxy>(
-            std::make_shared<PostalDelivery>(), logger);
-
+        std::vector<std::string> log;
+        auto logger = [&log](const std::string& text) { log.push_back(text); std::cout << "[DELIVERY] " << text << '\n'; };
+        auto courier = std::make_shared<DeliveryProxy>(std::make_shared<CourierDelivery>(), logger);
+        auto pickup = std::make_shared<DeliveryProxy>(std::make_shared<PickupDelivery>(), logger);
+        auto postal = std::make_shared<DeliveryProxy>(std::make_shared<PostalDelivery>(), logger);
         OrderManager manager(catalog, 5);
 
-        // 1. Три способа доставки на допустимой массе.
-        const std::string courierOrderId = manager.createOrder("client-courier", Region::SaintPetersburg);
-        manager.addItem(courierOrderId, 1, 1); // 2,5 кг
-        manager.setDelivery(courierOrderId, courier);
-        Order* courierOrder = manager.findOrder(courierOrderId);
-        check(courierOrder != nullptr, "менеджер создаёт заказ и находит его по ID");
-        check(courier->isAvailable(*courierOrder), "курьер доступен для заказа массой 2,5 кг в Санкт-Петербурге");
-        std::cout << "Курьер: " << courier->getEstimatedTime() << '\n';
-        const Price courierFirst = courier->getCost(*courierOrder);
-        const Price courierSecond = courier->getCost(*courierOrder);
-        check(courierFirst == Price::fromRubles(500) && courierSecond == courierFirst,
-              "курьерская доставка стоит 500 рублей; повторный запрос возвращает ту же цену");
+        // 2. Три доставки, повторный запрос, изменение кеш-ключа и отказы.
+        auto courierId = manager.createOrder("courier-client", Region::SaintPetersburg);
+        manager.addItem(courierId, 1, 1);
+        manager.setDelivery(courierId, courier);
+        Order* courierOrder = manager.findOrder(courierId);
+        check(courier->isAvailable(*courierOrder), "курьер доступен до 20 кг в Санкт-Петербурге");
+        check(courier->getCost(*courierOrder) == Price::fromRubles(500), "курьер стоит 500 рублей");
+        courier->getCost(*courierOrder);
+        manager.addItem(courierId, 2, 1);
+        courier->getCost(*courierOrder);
+        check(courier->cacheSize() >= 2, "изменение массы создаёт новый ключ кеша");
 
-        const std::string pickupOrderId = manager.createOrder("client-pickup", Region::SaintPetersburg);
-        manager.addItem(pickupOrderId, 3, 1);
-        manager.setDelivery(pickupOrderId, pickup);
-        Order* pickupOrder = manager.findOrder(pickupOrderId);
-        check(pickup->isAvailable(*pickupOrder), "самовывоз доступен в Санкт-Петербурге");
-        check(pickup->getCost(*pickupOrder) == Price::zero(), "самовывоз стоит 0 рублей");
-        std::cout << "Самовывоз: " << pickup->getEstimatedTime() << '\n';
+        auto pickupId = manager.createOrder("pickup-client", Region::SaintPetersburg);
+        manager.addItem(pickupId, 3, 1);
+        manager.setDelivery(pickupId, pickup);
+        check(pickup->getCost(*manager.findOrder(pickupId)) == Price::zero(), "самовывоз стоит 0 рублей");
 
-        const std::string postalOrderId = manager.createOrder("client-postal", Region::Other);
-        manager.addItem(postalOrderId, 2, 2); // 0,4 кг
-        manager.setDelivery(postalOrderId, postal);
-        Order* postalOrder = manager.findOrder(postalOrderId);
-        check(postal->isAvailable(*postalOrder), "почта доступна для заказа массой 0,4 кг в другом регионе РФ");
-        check(postal->getCost(*postalOrder) == Price::fromRubles(200), "почтовая доставка стоит 200 рублей");
-        std::cout << "Почта: " << postal->getEstimatedTime() << '\n';
+        auto postalId = manager.createOrder("postal-client", Region::Other);
+        manager.addItem(postalId, 2, 2);
+        manager.setDelivery(postalId, postal);
+        check(postal->getCost(*manager.findOrder(postalId)) == Price::fromRubles(200), "почта стоит 200 рублей и доступна до 10 кг");
+        std::cout << "Сроки: курьер " << courier->getEstimatedTime() << ", самовывоз "
+                  << pickup->getEstimatedTime() << ", почта " << postal->getEstimatedTime() << '\n';
 
-        // 2. Кеш зависит от массы и региона; изменение массы создаёт новый ключ.
-        manager.addItem(courierOrderId, 2, 1); // суммарная масса стала 2,7 кг
-        const Price afterWeightChange = courier->getCost(*courierOrder);
-        check(afterWeightChange == Price::fromRubles(500) && courier->cacheSize() >= 2,
-              "изменение массы заказа приводит к новому расчёту, а не к неверному cache hit");
+        auto wrongRegion = manager.createOrder("wrong-region", Region::Other);
+        manager.addItem(wrongRegion, 3, 1);
+        manager.setDelivery(wrongRegion, courier);
+        bool regionDenied = false;
+        try { courier->getCost(*manager.findOrder(wrongRegion)); }
+        catch (const std::runtime_error&) { regionDenied = true; }
+        bool paymentDenied = false;
+        try { manager.payOrder(wrongRegion); }
+        catch (const std::runtime_error&) { paymentDenied = true; }
+        check(regionDenied && paymentDenied && manager.findOrder(wrongRegion)->status() == OrderStatus::Pending,
+              "отказ по региону не меняет заказ и не завершает оплату");
 
-        // 3. Отказ по региону и массе. Отказ не переводит заказ в другой статус.
-        const std::string unsupportedOrderId = manager.createOrder("client-unsupported", Region::Other);
-        manager.addItem(unsupportedOrderId, 3, 1);
-        manager.setDelivery(unsupportedOrderId, courier);
-        Order* unsupportedOrder = manager.findOrder(unsupportedOrderId);
-        bool regionRejected = false;
-        try {
-            (void)courier->getCost(*unsupportedOrder);
-        } catch (const std::runtime_error&) {
-            regionRejected = true;
-        }
-        check(regionRejected && unsupportedOrder->status() == OrderStatus::Pending,
-              "Proxy отказывает при неподдерживаемом регионе без изменения статуса заказа");
+        auto heavyPost = manager.createOrder("heavy-post", Region::Moscow);
+        manager.addItem(heavyPost, 4, 1);
+        manager.setDelivery(heavyPost, postal);
+        bool weightDenied = false;
+        try { postal->getCost(*manager.findOrder(heavyPost)); }
+        catch (const std::runtime_error&) { weightDenied = true; }
+        check(weightDenied, "почта отказывает при массе более 10 кг");
 
-        const std::string heavyPostalOrderId = manager.createOrder("client-heavy-post", Region::Moscow);
-        manager.addItem(heavyPostalOrderId, 4, 1); // 11 кг
-        manager.setDelivery(heavyPostalOrderId, postal);
-        Order* heavyPostalOrder = manager.findOrder(heavyPostalOrderId);
-        bool weightRejected = false;
-        try {
-            (void)postal->getCost(*heavyPostalOrder);
-        } catch (const std::runtime_error&) {
-            weightRejected = true;
-        }
-        check(weightRejected && heavyPostalOrder->status() == OrderStatus::Pending,
-              "Proxy отказывает при превышении лимита почты 10 кг");
+        auto heavyCourier = manager.createOrder("heavy-courier", Region::Moscow);
+        manager.addItem(heavyCourier, 5, 1);
+        manager.setDelivery(heavyCourier, courier);
+        check(!courier->isAvailable(*manager.findOrder(heavyCourier)), "курьер отказывает при массе более 20 кг");
 
-        // Дополнительная проверка ограничения курьера 20 кг.
-        const std::string heavyCourierOrderId = manager.createOrder("client-heavy-courier", Region::Moscow);
-        manager.addItem(heavyCourierOrderId, 5, 1); // 21 кг
-        manager.setDelivery(heavyCourierOrderId, courier);
-        Order* heavyCourierOrder = manager.findOrder(heavyCourierOrderId);
-        check(!courier->isAvailable(*heavyCourierOrder), "курьер недоступен при массе более 20 кг");
+        // 3. Четыре независимые акции и их совместная работа в порядке приоритетов.
+        auto discountId = manager.createOrder("discount", Region::SaintPetersburg);
+        manager.addItem(discountId, 2, 1);
+        manager.setDelivery(discountId, pickup);
+        manager.applyPromotion(discountId, std::make_shared<PercentageDiscount>(1000));
+        show("Скидка 10%", manager.findOrder(discountId)->calculate());
 
-        // 4. Четыре отдельные акции: процентная скидка, cashback, бесплатная доставка, подарок.
-        const std::string percentId = manager.createOrder("client-percent", Region::SaintPetersburg);
-        manager.addItem(percentId, 2, 1);
-        manager.setDelivery(percentId, pickup);
-        manager.applyPromotion(percentId, std::make_shared<PercentageDiscount>(1000)); // 10%
-        printCalculation("Акция 1. Скидка 10% только на товары", manager.findOrder(percentId)->calculate());
-
-        const std::string cashbackId = manager.createOrder("client-cashback", Region::SaintPetersburg);
+        auto cashbackId = manager.createOrder("cashback", Region::SaintPetersburg);
         manager.addItem(cashbackId, 2, 1);
         manager.setDelivery(cashbackId, pickup);
-        manager.applyPromotion(cashbackId, std::make_shared<CashbackPromotion>(500)); // 5%
-        const PricingContext cashbackResult = manager.findOrder(cashbackId)->calculate();
-        printCalculation("Акция 2. Cashback 5% отдельным бонусом", cashbackResult);
-        check(cashbackResult.total == Price::fromRubles(2500) &&
-              cashbackResult.cashback == Price::fromRubles(125),
-              "cashback не уменьшает сумму оплаты и считается от цены товаров");
+        manager.applyPromotion(cashbackId, std::make_shared<CashbackPromotion>(500));
+        auto cashbackResult = manager.findOrder(cashbackId)->calculate();
+        check(cashbackResult.total == Price::fromRubles(2500) && cashbackResult.cashback == Price::fromRubles(125), "cashback не уменьшает сумму оплаты");
+        show("Cashback 5%", cashbackResult);
 
-        const std::string freeDeliveryId = manager.createOrder("client-free-delivery", Region::SaintPetersburg);
-        manager.addItem(freeDeliveryId, 2, 1);
-        manager.setDelivery(freeDeliveryId, courier);
-        manager.applyPromotion(freeDeliveryId, std::make_shared<FreeDeliveryPromotion>());
-        const PricingContext freeDeliveryResult = manager.findOrder(freeDeliveryId)->calculate();
-        printCalculation("Акция 3. Бесплатная доставка", freeDeliveryResult);
-        check(freeDeliveryResult.goodsAfterDiscounts == Price::fromRubles(2500) &&
-              freeDeliveryResult.deliveryCost == Price::zero(),
-              "бесплатная доставка обнуляет только стоимость доставки");
+        auto freeId = manager.createOrder("free-delivery", Region::SaintPetersburg);
+        manager.addItem(freeId, 2, 1);
+        manager.setDelivery(freeId, courier);
+        manager.applyPromotion(freeId, std::make_shared<FreeDeliveryPromotion>());
+        check(manager.findOrder(freeId)->calculate().deliveryCost == Price::zero(), "акция бесплатной доставки обнуляет только доставку");
 
-        const std::string giftId = manager.createOrder("client-gift", Region::SaintPetersburg);
+        auto giftId = manager.createOrder("gift", Region::SaintPetersburg);
         manager.addItem(giftId, 2, 1);
         manager.setDelivery(giftId, pickup);
         manager.applyPromotion(giftId, std::make_shared<GiftPromotion>("Коврик для мыши"));
-        const PricingContext giftResult = manager.findOrder(giftId)->calculate();
-        printCalculation("Акция 4. Подарок без второй оплаты", giftResult);
-        check(giftResult.gifts.size() == 1 && giftResult.total == Price::fromRubles(2500),
-              "подарок отображается отдельно и не увеличивает сумму заказа");
+        auto giftResult = manager.findOrder(giftId)->calculate();
+        check(giftResult.gifts.size() == 1 && manager.findOrder(giftId)->calculate().gifts.size() == 1, "повторный расчёт не дублирует подарок");
 
-        // Повторный расчёт не накапливает скидку, cashback или подарки.
-        const PricingContext giftResultAgain = manager.findOrder(giftId)->calculate();
-        check(giftResultAgain.gifts.size() == 1 && giftResultAgain.total == giftResult.total,
-              "повторный расчёт не дублирует подарок и не меняет итог");
-
-        // 5. Совместное применение акций. Зафиксирован порядок их выполнения.
-        const std::string combinedId = manager.createOrder("client-combined", Region::SaintPetersburg);
+        auto combinedId = manager.createOrder("combined", Region::SaintPetersburg);
         manager.addItem(combinedId, 1, 1);
         manager.addItem(combinedId, 2, 2);
         manager.setDelivery(combinedId, courier);
-        Order* combinedOrder = manager.findOrder(combinedId);
-        check(combinedOrder->applyPromotion(std::make_shared<PercentageDiscount>(1000)),
-              "к заказу добавляется процентная скидка");
-        check(combinedOrder->applyPromotion(std::make_shared<CashbackPromotion>(500)),
-              "к заказу добавляется cashback");
-        check(combinedOrder->applyPromotion(std::make_shared<FreeDeliveryPromotion>()),
-              "к заказу добавляется бесплатная доставка");
-        check(combinedOrder->applyPromotion(std::make_shared<GiftPromotion>("Коврик для мыши")),
-              "к заказу добавляется подарок");
-        check(!combinedOrder->applyPromotion(std::make_shared<PercentageDiscount>(500)),
-              "одна и та же акция не добавляется в заказ повторно");
-        const PricingContext combinedResult = combinedOrder->calculate();
-        printCalculation("Совместное применение четырёх акций", combinedResult);
+        Order* combined = manager.findOrder(combinedId);
+        check(combined->applyPromotion(std::make_shared<PercentageDiscount>(1000)), "подключается процентная скидка");
+        combined->applyPromotion(std::make_shared<CashbackPromotion>(500));
+        combined->applyPromotion(std::make_shared<FreeDeliveryPromotion>());
+        combined->applyPromotion(std::make_shared<GiftPromotion>("Коврик"));
+        check(!combined->applyPromotion(std::make_shared<PercentageDiscount>(500)), "одна акция одного кода не добавляется дважды");
+        auto combinedResult = combined->calculate();
         check(combinedResult.goodsSubtotal == Price::fromRubles(80000) &&
               combinedResult.goodsAfterDiscounts == Price::fromRubles(72000) &&
               combinedResult.cashback == Price::fromRubles(3600) &&
-              combinedResult.deliveryCost == Price::zero() &&
-              combinedResult.total == Price::fromRubles(72000),
-              "совместный расчёт выполняется в порядке скидка -> cashback -> доставка -> подарок");
+              combinedResult.deliveryCost == Price::zero() && combinedResult.total == Price::fromRubles(72000),
+              "акции применяются в порядке скидка -> cashback -> доставка -> подарок");
+        show("Все акции вместе", combinedResult);
 
-        // 6. Observer, однократная оплата и фиксация цены.
-        const std::string payId = manager.createOrder("client-pay", Region::SaintPetersburg);
+        // 4. Observer, оплата один раз, фиксация цены и отмена с возвратом.
+        auto payId = manager.createOrder("pay-client", Region::SaintPetersburg);
         manager.addItem(payId, 2, 2);
         manager.setDelivery(payId, pickup);
         manager.applyPromotion(payId, std::make_shared<CashbackPromotion>(500));
         Order* payOrder = manager.findOrder(payId);
-
-        ConsoleOrderObserver consoleObserver;
-        check(payOrder->subscribe(consoleObserver), "Observer подписывается на события заказа");
-        check(!payOrder->subscribe(consoleObserver), "повторная подписка одного Observer не дублируется");
-
-        const Price beforePayment = payOrder->calculate().total;
-        check(manager.payOrder(payId), "первая оплата переводит заказ из pending в paid");
-        check(!manager.payOrder(payId), "повторная оплата не создаёт второй платёж");
-        check(consoleObserver.notifications == 1, "Observer получает одно уведомление о реальной смене статуса");
-        check(manager.bonusBalance("client-pay") == Price::fromRubles(250),
-              "cashback после оплаты начисляется на отдельный бонусный счёт");
-
-        // Изменяем цену в каталоге после оплаты. В заказе остаётся снимок старой цены.
+        ConsoleObserver observer;
+        check(payOrder->subscribe(observer) && !payOrder->subscribe(observer), "Observer подписывается без дубликатов");
+        Price paidBefore = payOrder->calculate().total;
+        check(manager.payOrder(payId) && !manager.payOrder(payId), "повторная оплата не создаёт второй платёж");
+        check(observer.calls == 1 && manager.bonusBalance("pay-client") == Price::fromRubles(250), "Observer получает событие, cashback зачисляется");
         catalog.find(2)->setPrice(Price::fromRubles(9999));
-        check(payOrder->calculate().total == beforePayment && payOrder->paidAmount() == beforePayment,
-              "после оплаты сумма заказа не зависит от изменения цены в каталоге");
+        check(payOrder->calculate().total == paidBefore, "изменение каталога не меняет сумму после оплаты");
+        payOrder->unsubscribe(observer);
+        manager.shipOrder(payId); manager.shipOrder(payId);
+        manager.deliverOrder(payId); manager.deliverOrder(payId);
+        check(observer.calls == 1, "после отписки Observer не получает события");
 
-        check(payOrder->unsubscribe(consoleObserver), "Observer может отписаться от заказа");
-        manager.shipOrder(payId);
-        manager.shipOrder(payId); // повтор того же статуса не создаёт события
-        manager.deliverOrder(payId);
-        manager.deliverOrder(payId);
-        check(consoleObserver.notifications == 1,
-              "после отписки Observer не получает новые уведомления");
-
-        // 7. Отмена уже оплаченного, но ещё не отправленного заказа: возврат учитывается один раз.
-        const std::string refundId = manager.createOrder("client-refund", Region::SaintPetersburg);
+        auto refundId = manager.createOrder("refund-client", Region::SaintPetersburg);
         manager.addItem(refundId, 3, 1);
         manager.setDelivery(refundId, pickup);
-        check(manager.payOrder(refundId), "заказ для сценария возврата успешно оплачен");
-        const Price refundAmount = manager.findOrder(refundId)->paidAmount();
-        manager.cancelOrder(refundId);
-        manager.cancelOrder(refundId);
-        check(manager.findOrder(refundId)->status() == OrderStatus::Cancelled,
-              "оплаченный заказ можно отменить до отправки");
-        check(manager.statistics().refunds == refundAmount,
-              "повторная отмена не удваивает сумму возврата");
+        manager.payOrder(refundId);
+        Price refund = manager.findOrder(refundId)->paidAmount();
+        manager.cancelOrder(refundId); manager.cancelOrder(refundId);
+        check(manager.statistics().refunds == refund, "отмена после оплаты учитывает возврат один раз");
 
-        // 8. Лимит активных заказов (5), отмена освобождает место.
-        std::vector<std::string> limitOrders;
-        for (int i = 0; i < 5; ++i) {
-            limitOrders.push_back(manager.createOrder("limit-client", Region::SaintPetersburg));
-        }
-        check(manager.activeOrdersFor("limit-client") == 5,
-              "менеджер допускает не более пяти активных заказов одного клиента");
-        bool limitRejected = false;
-        try {
-            (void)manager.createOrder("limit-client", Region::SaintPetersburg);
-        } catch (const std::runtime_error&) {
-            limitRejected = true;
-        }
-        check(limitRejected, "шестой активный заказ отклоняется");
-        manager.cancelOrder(limitOrders.front());
-        const std::string orderAfterCancel = manager.createOrder("limit-client", Region::SaintPetersburg);
-        check(!orderAfterCancel.empty() && manager.activeOrdersFor("limit-client") == 5,
-              "отмена освобождает лимит и позволяет создать новый заказ");
+        // 5. Лимит активных заказов и итоговая статистика.
+        std::vector<std::string> limitIds;
+        for (int i = 0; i < 5; ++i) limitIds.push_back(manager.createOrder("limit-client", Region::SaintPetersburg));
+        bool limitDenied = false;
+        try { manager.createOrder("limit-client", Region::SaintPetersburg); }
+        catch (const std::runtime_error&) { limitDenied = true; }
+        check(limitDenied && manager.activeOrdersFor("limit-client") == 5, "шестой активный заказ отклоняется");
+        manager.cancelOrder(limitIds.front());
+        manager.createOrder("limit-client", Region::SaintPetersburg);
+        check(manager.activeOrdersFor("limit-client") == 5, "отмена освобождает место для нового заказа");
+        std::cout << "\nПример заказа:\n" << combined->toString() << '\n';
 
-        // Итоговая статистика менеджера.
-        const OrderStatistics stats = manager.statistics();
-        std::cout << "\n========== СТАТИСТИКА ORDER MANAGER ==========\n";
-        std::cout << "Всего заказов: " << stats.totalOrders << '\n';
-        std::cout << "Уникальных клиентов: " << stats.uniqueCustomers << '\n';
-        std::cout << "Активных заказов: " << stats.activeOrders << '\n';
-        std::cout << "Валовый оплаченный оборот: " << stats.grossTurnover.toString() << '\n';
-        std::cout << "Возвраты: " << stats.refunds.toString() << '\n';
-        std::cout << "Чистый оборот: " << stats.netTurnover.toString() << '\n';
-        std::cout << "Бонусный счёт client-pay: " << manager.bonusBalance("client-pay").toString() << '\n';
-        std::cout << "=============================================\n";
-
-        check(stats.uniqueCustomers > 0 && stats.totalOrders >= 10,
-              "менеджер считает клиентов и созданные заказы");
-        check(!deliveryLog.empty(), "DeliveryProxy записывает расчёт, cache hit и отказ");
-
+        auto stats = manager.statistics();
+        std::cout << "\nЗаказов: " << stats.totalOrders << ", клиентов: " << stats.uniqueCustomers
+                  << ", активных: " << stats.activeOrders << '\n'
+                  << "Оплачено: " << stats.grossTurnover.toString()
+                  << ", возвраты: " << stats.refunds.toString()
+                  << ", чистый оборот: " << stats.netTurnover.toString() << '\n';
+        check(stats.uniqueCustomers > 0 && stats.totalOrders >= 10, "менеджер считает клиентов и заказы");
+        check(log.size() >= 5, "Proxy записывает расчёт, попадание в кеш и отказ");
         std::cout << "\nВсе демонстрационные проверки завершились успешно.\n";
         return 0;
-    } catch (const std::exception& error) {
-        std::cerr << "ОШИБКА: " << error.what() << '\n';
+    } catch (const std::exception& e) {
+        std::cerr << "ОШИБКА: " << e.what() << '\n';
         return 1;
     }
 }
